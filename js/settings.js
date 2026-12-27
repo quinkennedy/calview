@@ -1,7 +1,7 @@
 /**
  * settings.js — Settings panel UI
- * Manages the 4-tab collapsible sidebar:
- *   Layout | Template | CSS | Classes
+ * Manages the 5-tab collapsible sidebar:
+ *   Layout | Template | CSS | Classes | Layers
  */
 
 let _onSettingsChange = null;
@@ -88,6 +88,117 @@ export function renderClassList(classAssignments, onRemoveClass) {
     row.append(name, count, btn);
     list.appendChild(row);
   }
+}
+
+// Layers whose event list is expanded (kept across re-renders)
+const _openLayerIds = new Set();
+
+/**
+ * Re-render the Layers tab.
+ * @param {object[]} layers - state.layers, each with `occurrences` in the current
+ *                            date range ({ id, name, startDate, endDate, copied })
+ * @param {object} handlers - { onUpdate(id, patch), onRemove(id), onCopy(layerId, occurrences) }
+ */
+export function renderLayerList(layers, { onUpdate, onRemove, onCopy }) {
+  const list = document.getElementById('layers-list');
+  list.innerHTML = '';
+
+  if (layers.length === 0) {
+    list.innerHTML = '<p class="no-classes-msg">No imported layers yet.</p>';
+    return;
+  }
+
+  for (const layer of layers) {
+    const item = document.createElement('div');
+    item.className = 'layer-item';
+
+    const header = document.createElement('div');
+    header.className = 'layer-header';
+
+    const toggle = document.createElement('label');
+    toggle.className = 'layer-toggle';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = layer.visible;
+    checkbox.addEventListener('change', () => onUpdate(layer.id, { visible: checkbox.checked }));
+    const name = document.createElement('span');
+    name.textContent = layer.name;
+    name.title = layer.name;
+    toggle.append(checkbox, name);
+
+    const color = document.createElement('input');
+    color.type = 'color';
+    color.value = layer.color;
+    color.setAttribute('aria-label', `Color for ${layer.name}`);
+    color.addEventListener('change', () => onUpdate(layer.id, { color: color.value }));
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn-remove-class';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => onRemove(layer.id));
+
+    header.append(toggle, color, remove);
+    item.append(header, buildLayerEvents(layer, onCopy));
+    list.appendChild(item);
+  }
+}
+
+function buildLayerEvents(layer, onCopy) {
+  const details = document.createElement('details');
+  details.className = 'layer-events';
+  details.open = _openLayerIds.has(layer.id);
+  details.addEventListener('toggle', () => {
+    if (details.open) _openLayerIds.add(layer.id);
+    else _openLayerIds.delete(layer.id);
+  });
+
+  const summary = document.createElement('summary');
+  summary.textContent = `Events in date range (${layer.occurrences.length})`;
+  details.appendChild(summary);
+
+  const remaining = layer.occurrences.filter(o => !o.copied);
+  if (remaining.length > 0) {
+    const copyAll = document.createElement('button');
+    copyAll.type = 'button';
+    copyAll.className = 'btn-copy-all';
+    copyAll.textContent = `Copy all ${remaining.length} to default layer`;
+    copyAll.addEventListener('click', () => onCopy(layer.id, remaining));
+    details.appendChild(copyAll);
+  }
+
+  for (const occ of layer.occurrences) {
+    const row = document.createElement('div');
+    row.className = 'layer-event-row';
+
+    const date = document.createElement('span');
+    date.className = 'layer-event-date';
+    date.textContent = occ.startDate === occ.endDate
+      ? occ.startDate : `${occ.startDate} – ${occ.endDate}`;
+
+    const name = document.createElement('span');
+    name.className = 'layer-event-name';
+    name.textContent = occ.name;
+    name.title = occ.name;
+
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = occ.copied ? 'Copied' : 'Copy';
+    copy.disabled = occ.copied;
+    copy.addEventListener('click', () => onCopy(layer.id, [occ]));
+
+    row.append(date, name, copy);
+    details.appendChild(row);
+  }
+  return details;
+}
+
+/** Open the settings panel on the given tab. */
+export function showSettingsTab(tabName) {
+  if (document.getElementById('settings-panel').classList.contains('collapsed')) {
+    document.getElementById('btn-toggle-settings').click();
+  }
+  document.querySelector(`.tabs .tab[data-tab="${tabName}"]`).click();
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────

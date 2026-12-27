@@ -3,8 +3,9 @@
  */
 
 import { renderCalendar, getAllDays } from './calendar.js';
-import { DragTracker, generateId, formatDate, isBetween } from './events.js';
-import { initSettings, syncSettingsUI, renderClassList } from './settings.js';
+import { DragTracker, isMultiSelect, generateId, formatDate, isBetween } from './events.js';
+import { initSettings, syncSettingsUI, renderClassList, renderLayerList, showSettingsTab } from './settings.js';
+import { parseICS, expandLayerEvents } from './ics.js';
 
 // ── Default state ─────────────────────────────────────────────────────────────
 
@@ -95,6 +96,9 @@ const PRINT_SIZES = {
   'legal-portrait':   { width: '7.5in',   height: '13in'   },
 };
 
+// Initial colors for imported layers (.ics files don't carry any)
+const LAYER_COLORS = ['#7a9e5f', '#c98a3d', '#9a6fb8', '#c4627a', '#4f9c9c'];
+
 const DEFAULT_STATE = {
   settings: {
     startDate:          rangeStart,
@@ -107,7 +111,8 @@ const DEFAULT_STATE = {
     printSize:          '',
     printTitle:         '',
   },
-  events:           [],
+  events:           [],   // the default layer
+  layers:           [],   // imported: { id, name, color, visible, events[] } — see ics.js
   classAssignments: [],
   customCSS:        DEFAULT_CSS,
   dayTemplate:      DEFAULT_TEMPLATE,
@@ -118,6 +123,7 @@ const DEFAULT_STATE = {
 
 let state = deepClone(DEFAULT_STATE);
 let dragTracker = null;
+let visibleLayerEvents = []; // layer occurrences currently drawn in the calendar
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -150,6 +156,13 @@ function init() {
     if (e.target.files[0]) handleImport(e.target.files[0]);
   });
 
+  const icsInput = document.getElementById('import-ics-input');
+  document.getElementById('btn-import-ics').addEventListener('click', () => {
+    icsInput.value = '';
+    icsInput.click();
+  });
+  icsInput.addEventListener('change', () => handleImportICS([...icsInput.files]));
+
   // Event dialog wiring
   wireEventDialog();
 
@@ -169,8 +182,14 @@ function renderAll() {
   applyCustomCSS(state.customCSS);
   applyPrintSize(state.settings.printSize);
   applyPrintTitle(state.settings.printTitle);
-  renderCalendar(document.getElementById('calendar-root'), state);
+
+  const layers = getLayersWithOccurrences();
+  visibleLayerEvents = layers.filter(l => l.visible).flatMap(l =>
+    l.occurrences.filter(o => !o.copied).map(o => ({ ...o, color: l.color, layerId: l.id })));
+
+  renderCalendar(document.getElementById('calendar-root'), state, visibleLayerEvents);
   renderClassList(state.classAssignments, removeClassAssignment);
+  renderLayerList(layers, { onUpdate: updateLayer, onRemove: removeLayer, onCopy: copyToDefaultLayer });
 }
 
 function applyPrintSize(key) {
@@ -201,12 +220,12 @@ function applyPrintTitle(title) {
 function setupDragTracker() {
   if (dragTracker) dragTracker.destroy();
   const root = document.getElementById('calendar-root');
-  dragTracker = new DragTracker(root, getAllDays, handleDragComplete);
+  dragTracker = new DragTracker(root, getAllDays, handleDaysSelected);
 }
 
-function handleDragComplete(startDate, endDate, dates) {
+function handleDaysSelected(ranges, dates) {
   if (state.dragMode === 'event') {
-    openCreateEventDialog(startDate, endDate);
+    openCreateEventDialog(ranges);
   } else {
     openAssignClassDialog(dates);
   }
@@ -231,8 +250,11 @@ function handleTemplateChange(template) {
 
 // ── Event CRUD ────────────────────────────────────────────────────────────────
 
-function createEvent(data) {
-  state.events.push({ id: generateId(), ...data });
+/** Create one independent event per date range. */
+function createEvents(data, ranges) {
+  for (const { startDate, endDate } of ranges) {
+    state.events.push({ id: generateId(), ...data, startDate, endDate });
+  }
   renderAll();
 }
 
@@ -244,6 +266,71 @@ function updateEvent(id, patch) {
 
 function deleteEvent(id) {
   state.events = state.events.filter(e => e.id !== id);
+  renderAll();
+}
+
+// ── Imported layers ───────────────────────────────────────────────────────────
+
+/** Layers plus their occurrences in the current date range, flagged if already copied. */
+function getLayersWithOccurrences() {
+  const { startDate, endDate } = state.settings;
+  const copiedIds = new Set(state.events.map(e => e.sourceId).filter(Boolean));
+  return state.layers.map(layer => ({
+    ...layer,
+    occurrences: expandLayerEvents(layer.events, startDate, endDate)
+      .map(o => ({ ...o, copied: copiedIds.has(o.id) })),
+  }));
+}
+
+async function handleImportICS(files) {
+  const errors = [];
+  let imported = 0;
+  for (const file of files) {
+    try {
+      const { name, events } = parseICS(await file.text());
+      addLayer(name || file.name.replace(/\.ics$/i, ''), events);
+      imported++;
+    } catch (err) {
+      errors.push(`${file.name}: ${err.message}`);
+    }
+  }
+  if (imported > 0) {
+    renderAll();
+    showSettingsTab('layers');
+  }
+  if (errors.length > 0) alert('Import failed:\n' + errors.join('\n'));
+}
+
+/** Add a layer, or refresh the events of the existing layer with the same name. */
+function addLayer(name, events) {
+  const existing = state.layers.find(l => l.name === name);
+  if (existing) { existing.events = events; return; }
+  state.layers.push({
+    id:      generateId(),
+    name,
+    color:   LAYER_COLORS[state.layers.length % LAYER_COLORS.length],
+    visible: true,
+    events,
+  });
+}
+
+function updateLayer(id, patch) {
+  state.layers = state.layers.map(l => l.id === id ? { ...l, ...patch } : l);
+  renderAll();
+}
+
+function removeLayer(id) {
+  const layer = state.layers.find(l => l.id === id);
+  if (!layer || !confirm(`Remove layer "${layer.name}"? Events already copied to the default layer are kept.`)) return;
+  state.layers = state.layers.filter(l => l.id !== id);
+  renderAll();
+}
+
+function copyToDefaultLayer(layerId, occurrences) {
+  const { color } = state.layers.find(l => l.id === layerId);
+  for (const { id, name, startDate, endDate } of occurrences) {
+    state.events.push({ id: generateId(), name, color, startDate, endDate, lane: null, sourceId: id });
+  }
   renderAll();
 }
 
@@ -273,6 +360,7 @@ function exportState() {
   const exportData = {
     settings:         state.settings,
     events:           state.events,
+    layers:           state.layers,
     classAssignments: state.classAssignments,
     customCSS:        state.customCSS,
     dayTemplate:      state.dayTemplate,
@@ -299,6 +387,7 @@ function handleImport(file) {
 
       state.settings         = { ...DEFAULT_STATE.settings, ...parsed.settings };
       state.events           = parsed.events || [];
+      state.layers           = parsed.layers || [];
       state.classAssignments = parsed.classAssignments || [];
       state.customCSS        = parsed.customCSS  ?? DEFAULT_CSS;
       state.dayTemplate      = parsed.dayTemplate ?? DEFAULT_TEMPLATE;
@@ -321,6 +410,8 @@ function applyCustomCSS(cssText) {
 // ── Event dialog ──────────────────────────────────────────────────────────────
 
 let _editingEventId = null;
+let _multiRanges = null; // set while the dialog is creating events on several date ranges
+let _copySourceId = null; // set while the dialog is copying a layer event
 
 function wireEventDialog() {
   const dialog    = document.getElementById('event-dialog');
@@ -339,13 +430,13 @@ function wireEventDialog() {
       lane:      laneRaw !== '' ? parseFloat(laneRaw) : null,
     };
     if (!data.name) { form.elements['name'].focus(); return; }
-    if (data.startDate > data.endDate) {
+    if (!_multiRanges && data.startDate > data.endDate) {
       alert('Start date must be on or before end date.'); return;
     }
     if (_editingEventId) {
       updateEvent(_editingEventId, data);
     } else {
-      createEvent(data);
+      createEvents(_copySourceId ? { ...data, sourceId: _copySourceId } : data, _multiRanges || [data]);
     }
     dialog.close();
   });
@@ -362,23 +453,61 @@ function wireEventDialog() {
   // Event bar clicks use delegation on the calendar root
   document.getElementById('calendar-root').addEventListener('click', e => {
     const bar = e.target.closest('.event-bar');
-    if (!bar) return;
+    if (!bar || isMultiSelect(e)) return; // with Ctrl held, the click selects the day instead
     e.stopPropagation();
+    if (bar.dataset.layerId) {
+      const occ = visibleLayerEvents.find(o =>
+        o.id === bar.dataset.eventId && o.layerId === bar.dataset.layerId);
+      if (occ) openCopyEventDialog(occ);
+      return;
+    }
     const evt = state.events.find(ev => ev.id === bar.dataset.eventId);
     if (evt) openEditEventDialog(evt);
   });
 }
 
-function openCreateEventDialog(startDate, endDate) {
+/** Copy a layer event to the default layer, with a chance to adjust it first. */
+function openCopyEventDialog(occ) {
+  openCreateEventDialog([occ]);
+  _copySourceId = occ.id;
+  const form = document.getElementById('event-form');
+  document.getElementById('event-dialog-title').textContent = 'Copy to Default Layer';
+  document.getElementById('btn-event-save').textContent = 'Copy';
+  form.elements['name'].value  = occ.name;
+  form.elements['color'].value = occ.color;
+}
+
+/** Fill in the dialog's dates, or list them if there is more than one range. */
+function setDialogDates(ranges) {
+  const form  = document.getElementById('event-form');
+  const multi = ranges.length > 1;
+  _multiRanges = multi ? ranges : null;
+
+  for (const field of ['startDate', 'endDate']) {
+    const input = form.elements[field];
+    input.value = ranges[0][field];
+    input.disabled = multi;
+    input.closest('label').hidden = multi;
+  }
+
+  const info = document.getElementById('event-dialog-dates');
+  info.hidden = !multi;
+  info.textContent = !multi ? '' : `Creates ${ranges.length} separate events: ` + ranges
+    .map(r => r.startDate === r.endDate ? r.startDate : `${r.startDate} – ${r.endDate}`)
+    .join(', ');
+}
+
+function openCreateEventDialog(ranges) {
   _editingEventId = null;
+  _copySourceId = null;
   const dialog = document.getElementById('event-dialog');
   const form   = document.getElementById('event-form');
 
-  document.getElementById('event-dialog-title').textContent = 'New Event';
+  document.getElementById('event-dialog-title').textContent = ranges.length > 1 ? 'New Events' : 'New Event';
+  document.getElementById('btn-event-save').textContent = 'Save';
   form.elements['name'].value      = '';
   form.elements['color'].value     = '#4a90d9';
-  form.elements['startDate'].value = startDate;
-  form.elements['endDate'].value   = endDate;
+  setDialogDates(ranges);
   form.elements['lane'].value      = '';
   document.getElementById('btn-event-delete').hidden = true;
 
@@ -388,14 +517,15 @@ function openCreateEventDialog(startDate, endDate) {
 
 function openEditEventDialog(evt) {
   _editingEventId = evt.id;
+  _copySourceId = null;
   const dialog = document.getElementById('event-dialog');
   const form   = document.getElementById('event-form');
 
   document.getElementById('event-dialog-title').textContent = 'Edit Event';
+  document.getElementById('btn-event-save').textContent = 'Save';
   form.elements['name'].value      = evt.name;
   form.elements['color'].value     = evt.color;
-  form.elements['startDate'].value = evt.startDate;
-  form.elements['endDate'].value   = evt.endDate;
+  setDialogDates([evt]);
   form.elements['lane'].value      = evt.lane != null ? evt.lane : '';
   document.getElementById('btn-event-delete').hidden = false;
 

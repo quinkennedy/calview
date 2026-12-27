@@ -235,6 +235,22 @@ legend { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-sp
 .btn-remove-class:hover { background: #fef0ef; border-color: #e0c0be; }
 .no-classes-msg { color: var(--color-text-muted); font-size: 12px; font-style: italic; }
 
+/* Layers tab */
+#layers-list { display: flex; flex-direction: column; gap: 8px; }
+.layer-item { background: #fff; border: 1px solid var(--color-border); border-radius: 4px; padding: 6px 8px; font-size: 12px; }
+.layer-header { display: flex; align-items: center; gap: 8px; }
+.layer-toggle { flex: 1; min-width: 0; flex-direction: row; align-items: center; gap: 6px; color: var(--color-text); font-weight: 600; cursor: pointer; }
+.layer-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-header input[type="color"] { width: 32px; height: 22px; flex-shrink: 0; }
+.layer-events { margin-top: 4px; font-size: 11px; }
+.layer-events summary { cursor: pointer; color: var(--color-accent); padding: 2px 0; user-select: none; }
+.layer-events button { font-size: 11px; padding: 1px 6px; flex-shrink: 0; }
+.layer-events button:disabled { color: var(--color-text-muted); cursor: default; }
+.layer-events .btn-copy-all { margin: 4px 0; padding: 3px 8px; }
+.layer-event-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; border-top: 1px solid #eee; }
+.layer-event-date { color: var(--color-text-muted); flex-shrink: 0; }
+.layer-event-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ── Calendar area (title + grid) ── */
 #calendar-area {
   flex: 1 1 0;
@@ -287,7 +303,8 @@ legend { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-sp
   position: absolute;
   bottom: 2px;
   left: 0;
-  right: 0;
+  /* Make room for vertical bars, but always keep half the cell */
+  right: min(50%, calc(var(--vertical-slot-count, 0) * (var(--event-bar-height) + var(--event-bar-gap))));
   height: calc((var(--bar-slot-count, 0)) * (var(--event-bar-height) + var(--event-bar-gap)));
   pointer-events: none;
   z-index: 2;
@@ -311,11 +328,28 @@ legend { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-sp
   padding: 0 5px;
   cursor: pointer;
 }
+.event-bar.layer-event { opacity: 0.75; }
 .event-bar:hover { opacity: 1; filter: brightness(1.08); }
 .event-bar.start  { border-radius: 999px 0 0 999px; left: 3px; }
 .event-bar.end    { border-radius: 0 999px 999px 0; right: 3px; }
 .event-bar.single { border-radius: 999px; left: 3px; right: 3px; }
 .event-bar.middle { border-radius: 0; }
+
+/* Multi-day events in column-major layouts run down the right edge of the cells */
+.event-bars.vertical { top: 0; bottom: 0; right: 2px; height: auto; }
+.event-bars.vertical .event-bar {
+  top: 0;
+  bottom: 0;
+  left: auto;
+  /* lane 0 = rightmost slot, higher lanes stack leftward */
+  right: calc(var(--bar-lane, 0) * (var(--event-bar-height) + var(--event-bar-gap)));
+  width: var(--event-bar-height);
+  height: auto;
+  padding: 5px 0;
+  writing-mode: vertical-rl;
+}
+.event-bars.vertical .event-bar.start { border-radius: 999px 999px 0 0; top: 3px; }
+.event-bars.vertical .event-bar.end   { border-radius: 0 0 999px 999px; bottom: 3px; }
 
 /* ── Print title ── */
 #print-title:not(:empty) {
@@ -376,6 +410,7 @@ dialog form {
 }
 dialog h2 { font-size: 16px; font-weight: 700; margin: 0; }
 dialog label { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--color-text); }
+dialog label[hidden] { display: none; }
 dialog label input { width: 180px; }
 .dialog-actions { display: flex; gap: 8px; padding-top: 4px; }
 .dialog-actions button { flex: 1; }

@@ -13,7 +13,8 @@
     <header id="app-header">
       <h1 class="app-title">Calview</h1>
 
-      <div id="drag-mode-toggle" role="group" aria-label="Drag mode">
+      <div id="drag-mode-toggle" role="group" aria-label="Drag mode"
+           title="Click or drag to select days. Hold Ctrl (or Cmd) to select several separate days, then release.">
         <span class="mode-label">Drag:</span>
         <button id="mode-event" class="mode-btn active" data-mode="event">Event</button>
         <button id="mode-class" class="mode-btn" data-mode="class">Class</button>
@@ -22,7 +23,9 @@
       <div class="header-actions">
         <button id="btn-import" type="button">Import JSON</button>
         <button id="btn-export" type="button">Export JSON</button>
+        <button id="btn-import-ics" type="button">Import ICS</button>
         <input type="file" id="import-input" accept=".json" hidden>
+        <input type="file" id="import-ics-input" accept=".ics,text/calendar" multiple hidden>
         <button id="btn-toggle-settings" type="button" aria-expanded="false" aria-controls="settings-panel">
           &#9881; Settings
         </button>
@@ -37,6 +40,7 @@
           <button class="tab"        role="tab" aria-selected="false" data-tab="template">Template</button>
           <button class="tab"        role="tab" aria-selected="false" data-tab="css">CSS</button>
           <button class="tab"        role="tab" aria-selected="false" data-tab="classes">Classes</button>
+          <button class="tab"        role="tab" aria-selected="false" data-tab="layers">Layers</button>
         </nav>
 
         <!-- Layout Tab -->
@@ -155,6 +159,7 @@
                 <tr><td><code>.today</code></td><td>Today</td></tr>
                 <tr><td><code>.unfocused</code></td><td>Outside focus range</td></tr>
                 <tr><td><code>.day-cell</code></td><td>All day cells</td></tr>
+                <tr><td><code>.layer-event</code></td><td>Event bars from imported layers</td></tr>
               </table>
             </details>
           </div>
@@ -165,6 +170,14 @@
           <div class="tab-content">
             <p class="hint">Drag in <strong>Class</strong> mode to assign classes to days.</p>
             <div id="class-assignments-list"></div>
+          </div>
+        </div>
+
+        <!-- Layers Tab -->
+        <div class="tab-panel" id="tab-layers" role="tabpanel" hidden>
+          <div class="tab-content">
+            <p class="hint">Use <strong>Import ICS</strong> to add a calendar as a layer. Copy an event to the default layer from the list below, or by clicking it in the calendar. A copied event is hidden from its layer until you delete the copy.</p>
+            <div id="layers-list"></div>
           </div>
         </div>
 
@@ -187,6 +200,7 @@
       <label>Color <input type="color" name="color" value="#4a90d9"></label>
       <label>Start <input type="date" name="startDate" required></label>
       <label>End   <input type="date" name="endDate" required></label>
+      <p id="event-dialog-dates" class="hint" hidden></p>
       <label>Lane  <input type="number" name="lane" step="0.1" placeholder="auto"></label>
       <div class="dialog-actions">
         <button type="submit" id="btn-event-save">Save</button>

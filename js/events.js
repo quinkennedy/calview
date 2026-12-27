@@ -57,10 +57,19 @@ export function generateId() {
  * Compute event bar segments for every day in the grid.
  * Returns Map<dateStr, Segment[]> — segments sorted by lane.
  *
- * Segment = { eventId, name, color, role, lane, isStart }
+ * Events with a `layerId` (from imported layers) get lanes only after all default
+ * events, so toggling a layer never moves the default layer's bars.
+ *
+ * In column-major layouts consecutive days run downwards, so multi-day events are
+ * flagged `vertical`. Vertical and horizontal bars have independent lanes.
+ *
+ * Segment = { eventId, layerId, name, color, role, lane, vertical, isStart }
  * role = "single" | "start" | "end" | "middle"
  */
-export function getEventSegments(events, allDays, daysPerAxis) {
+export function getEventSegments(events, allDays, daysPerAxis, axisDirection) {
+  // With one day per column, consecutive days still sit side by side
+  const isColumnLayout = axisDirection === 'column' && daysPerAxis > 1;
+
   // Build fast date→index lookup
   const dayIndex = new Map(allDays.map((d, i) => [d, i]));
 
@@ -69,9 +78,10 @@ export function getEventSegments(events, allDays, daysPerAxis) {
   for (const d of allDays) byDate.set(d, []);
 
   // Sort events by start date for deterministic lane assignment
-  const sorted = [...events].sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const sorted = [...events].sort((a, b) =>
+    Boolean(a.layerId) - Boolean(b.layerId) || a.startDate.localeCompare(b.startDate));
 
-  // axisOccupancy[axisIdx] = [{ lane, endDate }]
+  // axisOccupancy[axisIdx] = [{ lane, vertical, startDate, endDate }]
   const axisOccupancy = [];
 
   for (const evt of sorted) {
@@ -79,14 +89,17 @@ export function getEventSegments(events, allDays, daysPerAxis) {
     const eventDays = allDays.filter(d => isBetween(d, evt.startDate, evt.endDate));
     if (eventDays.length === 0) continue;
 
+    const vertical = isColumnLayout && evt.startDate !== evt.endDate;
+
     // Group days by axis index
     const groups = groupByAxis(eventDays, dayIndex, daysPerAxis);
 
     for (const { axisIdx, days } of groups) {
       if (!axisOccupancy[axisIdx]) axisOccupancy[axisIdx] = [];
 
-      const lane = (evt.lane != null) ? evt.lane : findFreeLane(axisOccupancy[axisIdx], days[0]);
-      axisOccupancy[axisIdx].push({ lane, endDate: days[days.length - 1] });
+      const sameDirection = axisOccupancy[axisIdx].filter(o => o.vertical === vertical);
+      const lane = (evt.lane != null) ? evt.lane : findFreeLane(sameDirection, days[0], days[days.length - 1]);
+      axisOccupancy[axisIdx].push({ lane, vertical, startDate: days[0], endDate: days[days.length - 1] });
 
       for (let i = 0; i < days.length; i++) {
         const day = days[i];
@@ -103,10 +116,12 @@ export function getEventSegments(events, allDays, daysPerAxis) {
 
         byDate.get(day).push({
           eventId: evt.id,
+          layerId: evt.layerId,
           name:    evt.name,
           color:   evt.color,
           role,
           lane,
+          vertical,
           isStart: i === 0,
         });
       }
@@ -133,9 +148,9 @@ function groupByAxis(eventDays, dayIndex, daysPerAxis) {
   return [...groups.entries()].map(([axisIdx, days]) => ({ axisIdx, days }));
 }
 
-function findFreeLane(occupancy, segStartDate) {
+function findFreeLane(occupancy, segStartDate, segEndDate) {
   const occupied = new Set(
-    occupancy.filter(o => o.endDate >= segStartDate).map(o => o.lane)
+    occupancy.filter(o => o.endDate >= segStartDate && o.startDate <= segEndDate).map(o => o.lane)
   );
   let lane = 0;
   while (occupied.has(lane)) lane++;
@@ -145,102 +160,114 @@ function findFreeLane(occupancy, segStartDate) {
 // ── DragTracker ────────────────────────────────────────────────────────────────
 
 /**
- * Tracks a drag-to-select interaction across day cells.
- * Calls onDragComplete(startDate, endDate, allDatesInRange[]) when the drag ends.
+ * Tracks click/drag selection across day cells.
+ *
+ * A plain click or drag selects one range and completes on mouse-up. With Ctrl (or Cmd)
+ * held, each click or drag adds a separate range, clicking a selected day removes its
+ * range, and the selection completes when the key is released. Escape cancels.
+ *
+ * Calls onSelect(ranges, dates): ranges = [{ startDate, endDate }] in date order,
+ * dates = every selected date, without duplicates.
  */
 export class DragTracker {
-  constructor(root, getAllDays, onDragComplete) {
+  constructor(root, getAllDays, onSelect) {
     this._root = root;
     this._getAllDays = getAllDays;
-    this._onDragComplete = onDragComplete;
-    this._active = false;
-    this._start = null;
+    this._onSelect = onSelect;
+    this._ranges = [];    // completed ranges of a multi-selection in progress
+    this._start = null;   // set only while the mouse button is down
     this._current = null;
-    this._didMove = false;
 
-    this._onMouseDown = this._handleMouseDown.bind(this);
-    this._onMouseOver = this._handleMouseOver.bind(this);
-    this._onMouseUp   = this._handleMouseUp.bind(this);
-
-    root.addEventListener('mousedown', this._onMouseDown);
-    root.addEventListener('mouseover', this._onMouseOver);
-    document.addEventListener('mouseup', this._onMouseUp);
+    this._listeners = new AbortController();
+    const options = { signal: this._listeners.signal };
+    root.addEventListener('mousedown', e => this._handleMouseDown(e), options);
+    root.addEventListener('mouseover', e => this._handleMouseOver(e), options);
+    document.addEventListener('mouseup', e => this._handleMouseUp(e), options);
+    document.addEventListener('keyup', e => this._handleKeyUp(e), options);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') this._reset(); }, options);
   }
 
   destroy() {
-    this._root.removeEventListener('mousedown', this._onMouseDown);
-    this._root.removeEventListener('mouseover', this._onMouseOver);
-    document.removeEventListener('mouseup', this._onMouseUp);
+    this._reset();
+    this._listeners.abort();
   }
 
   _handleMouseDown(e) {
     // Only left-button drags
     if (e.button !== 0) return;
-    // Ignore clicks on event bars (those are handled separately)
-    if (e.target.closest('.event-bar')) return;
+    const multi = isMultiSelect(e);
+    // Clicks on event bars open the event, unless picking days
+    if (!multi && e.target.closest('.event-bar')) return;
 
     const cell = e.target.closest('.day-cell');
     if (!cell) return;
 
     e.preventDefault(); // prevent text selection
-    this._active  = true;
-    this._start   = cell.dataset.date;
-    this._current = cell.dataset.date;
-    this._didMove = false;
+    const date = cell.dataset.date;
+
+    if (!multi) {
+      this._ranges = [];
+    } else {
+      const remaining = this._ranges.filter(r => !isBetween(date, r.startDate, r.endDate));
+      if (remaining.length < this._ranges.length) {
+        this._ranges = remaining;
+        this._updateHighlight();
+        return;
+      }
+    }
+
+    this._start = this._current = date;
     this._updateHighlight();
   }
 
   _handleMouseOver(e) {
-    if (!this._active) return;
+    if (!this._start) return;
     const cell = e.target.closest('.day-cell');
-    if (!cell) return;
-
-    const date = cell.dataset.date;
-    if (date !== this._current) {
-      this._current = date;
-      this._didMove = true;
-      this._updateHighlight();
-    }
+    if (!cell || cell.dataset.date === this._current) return;
+    this._current = cell.dataset.date;
+    this._updateHighlight();
   }
 
   _handleMouseUp(e) {
-    if (!this._active) return;
-    this._active = false;
-    this._clearHighlight();
-
     if (!this._start) return;
+    this._ranges.push(this._activeRange());
+    this._start = this._current = null;
+    if (!isMultiSelect(e)) this._complete();
+  }
 
-    const start   = this._start < this._current ? this._start : this._current;
-    const end     = this._start < this._current ? this._current : this._start;
-    const allDays = this._getAllDays();
-    const dates   = allDays.filter(d => isBetween(d, start, end));
+  _handleKeyUp(e) {
+    if (e.key !== 'Control' && e.key !== 'Meta') return;
+    // If the mouse is still down, mouse-up completes the selection instead
+    if (!this._start && !isMultiSelect(e)) this._complete();
+  }
 
-    // Always fire if any dates selected (single-day drag = single date)
-    if (dates.length > 0) {
-      this._onDragComplete(start, end, dates);
-    }
+  _complete() {
+    const ranges = this._ranges.sort((a, b) => a.startDate.localeCompare(b.startDate));
+    this._reset();
+    const dates = this._getAllDays().filter(d => inRanges(d, ranges));
+    if (dates.length > 0) this._onSelect(ranges, dates);
+  }
 
-    this._start   = null;
-    this._current = null;
+  _reset() {
+    this._ranges = [];
+    this._start = this._current = null;
+    this._updateHighlight();
+  }
+
+  _activeRange() {
+    const [startDate, endDate] = [this._start, this._current].sort();
+    return { startDate, endDate };
   }
 
   _updateHighlight() {
-    this._clearHighlight();
-    if (!this._start || !this._current) return;
-
-    const start = this._start < this._current ? this._start : this._current;
-    const end   = this._start < this._current ? this._current : this._start;
-
+    const ranges = this._start ? [...this._ranges, this._activeRange()] : this._ranges;
     this._root.querySelectorAll('.day-cell').forEach(cell => {
-      if (isBetween(cell.dataset.date, start, end)) {
-        cell.classList.add('drag-selected');
-      }
-    });
-  }
-
-  _clearHighlight() {
-    this._root.querySelectorAll('.day-cell.drag-selected').forEach(cell => {
-      cell.classList.remove('drag-selected');
+      cell.classList.toggle('drag-selected', inRanges(cell.dataset.date, ranges));
     });
   }
 }
+
+/** True if the mouse/keyboard event has the multi-select modifier held. */
+export const isMultiSelect = e => e.ctrlKey || e.metaKey;
+
+const inRanges = (date, ranges) => ranges.some(r => isBetween(date, r.startDate, r.endDate));

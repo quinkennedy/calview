@@ -21,8 +21,9 @@ export function getAllDays() { return _allDays; }
  * Full re-render of the calendar grid.
  * @param {HTMLElement} root   - #calendar-root
  * @param {object}      state  - full application state
+ * @param {object[]}    layerEvents - occurrences from visible imported layers
  */
-export function renderCalendar(root, state) {
+export function renderCalendar(root, state, layerEvents = []) {
   const { settings, events, classAssignments, dayTemplate } = state;
   const { startDate, endDate, focusStart, focusEnd, daysPerAxis, axisDirection } = settings;
 
@@ -35,7 +36,7 @@ export function renderCalendar(root, state) {
   root.style.setProperty('--days-per-axis', daysPerAxis);
 
   // Compute event segments
-  const segmentsByDate = getEventSegments(events, _allDays, daysPerAxis);
+  const segmentsByDate = getEventSegments([...events, ...layerEvents], _allDays, daysPerAxis, axisDirection);
 
   // Build fragment
   const frag = document.createDocumentFragment();
@@ -74,8 +75,15 @@ function buildDayCell(dateStr, prevDate, axisIndex, axisStart, settings, classAs
   cell.appendChild(templateDiv);
 
   // Event bars
-  const barsEl = buildEventBars(segments);
-  cell.appendChild(barsEl);
+  const vertical = segments.filter(s => s.vertical);
+  if (vertical.length > 0) {
+    const verticalEl = buildEventBars(vertical);
+    verticalEl.classList.add('vertical');
+    cell.appendChild(verticalEl);
+    // Lets the horizontal bars leave room for the vertical ones
+    cell.style.setProperty('--vertical-slot-count', verticalEl.style.getPropertyValue('--bar-slot-count'));
+  }
+  cell.appendChild(buildEventBars(segments.filter(s => !s.vertical)));
 
   return cell;
 }
@@ -196,7 +204,7 @@ function buildEventBars(segments) {
   if (segments.length === 0) return container;
 
   // Use absolute positioning keyed on lane value (supports floats for overlaps).
-  // Height of container = (maxLane + 1) slots.
+  // Thickness of container = (maxLane + 1) slots.
   const maxLane = segments.reduce((m, s) => Math.max(m, s.lane), 0);
   const slotCount = Math.floor(maxLane) + 1;
   container.style.setProperty('--bar-slot-count', slotCount);
@@ -208,6 +216,11 @@ function buildEventBars(segments) {
     bar.style.setProperty('--event-text-color', isLightColor(seg.color) ? '#111' : '#fff');
     bar.style.setProperty('--bar-lane', seg.lane);
     bar.dataset.eventId = seg.eventId;
+    if (seg.layerId) {
+      bar.classList.add('layer-event');
+      bar.dataset.layerId = seg.layerId;
+    }
+    bar.title = seg.name;
     if (seg.isStart) bar.textContent = seg.name;
     container.appendChild(bar);
   }
